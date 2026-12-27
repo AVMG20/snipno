@@ -20,7 +20,7 @@ During development, `cargo run` starts the daemon from your terminal. In that ca
 
 | In the overlay | |
 |---|---|
-| Hover (Select tool) | highlights the window or UI panel under the cursor |
+| Hover (Select tool) | highlights the card, pane or window under the cursor; near the corner of a pane, the whole pane |
 | Click | copy the highlighted area |
 | Scroll while hovering | grow to the enclosing area (panel → window → screen) or shrink back |
 | Drag (Select tool) | copy a custom region; a magnifier shows the exact pixels under the cursor |
@@ -63,7 +63,7 @@ One binary, three modes:
 - `snipno capture [--monitor <id>] [--text]` (`src/overlay.rs`): the daemon starts one per display (`snipno monitors` lists the ids). The display under the cursor starts last, so it gets keyboard focus. When one overlay copies or cancels, the daemon closes the rest. Each overlay captures its own display with `xcap` before its own window exists. It then shows that image in a borderless eframe window raised above the menu bar (`src/macos.rs`). With `--text` the drawing tools are hidden and the selection is read with Vision (`src/ocr.rs`) instead of copied as an image.
 - `snipno settings` (`src/settings.rs`): records the capture hotkey and the tool keys, and sets up saving. It reports back to the daemon over stdout: while it records, the daemon pauses the global hotkey, and after a save the daemon reloads the config.
 
-Smart selection (`src/snap.rs`) combines the window list with long straight edges found in the screenshot, so hovering highlights panels and cards as well as whole windows. It deliberately ignores small controls such as buttons and text fields, since you usually want the block around them.
+Smart selection (`src/snap.rs`) combines the window list with long straight edges found in the screenshot. Edges on all four sides make a card (rounded corners and very faint backgrounds included), and edges that run all the way across a window cut it into panes. This is worked out once per capture, so anywhere in a card gives the same rectangle. It deliberately ignores small things such as buttons, text fields and table rows, since you usually want the block around them. `echo "300 200" | snipno snap <image.png>` prints what hovering at that point would highlight.
 
 Drawings are stored in window points. While you draw, egui paints them on screen. When you copy, `tiny-skia` draws them onto the captured pixels at the Retina scale (`src/annotate.rs`). Text is copied from egui's own font texture, so it comes out exactly as you saw it. The logo (`src/icon.rs`) is also drawn in code: `snipno icon out.png 1024` renders it.
 

@@ -11,7 +11,7 @@ use crate::{
     config::{self, Save},
     drag::DragGuard,
     hotkey, macos, ocr,
-    snap::{self, Snap},
+    snap::{self, Snap, Targets},
     store, theme,
     toolbar::{self, Action},
 };
@@ -214,13 +214,15 @@ struct Hover {
     pending: Option<mpsc::Receiver<Snap>>,
     /// Last known cursor position; seeded from the OS so it works before the mouse moves.
     pos: Option<Pos2>,
-    /// Cursor position (rounded) the candidates were computed for.
+    /// Cursor position (rounded) the targets were computed for.
     key: Option<(i32, i32)>,
-    /// Snap targets under the cursor, smallest first.
-    candidates: Vec<Rect>,
-    /// Index into `candidates`; scrolling moves it.
+    /// Snap targets under the cursor.
+    targets: Targets,
+    /// Index into `targets.rects`; scrolling moves it.
     level: usize,
     scroll: f32,
+    /// `level` was picked by scrolling.
+    scrolled: bool,
 }
 
 impl Hover {
@@ -240,17 +242,18 @@ impl Hover {
             // The mouse moved to another display: drop this one's highlight.
             self.pos = None;
             self.key = None;
-            self.candidates.clear();
+            self.targets = Targets::default();
         }
         let (Some(snap), Some(p)) = (&self.snap, self.pos) else { return };
         let key = (p.x.round() as i32, p.y.round() as i32);
         if self.key != Some(key) {
-            let candidates = snap.candidates(p);
-            if candidates.first() != self.candidates.first() {
-                self.level = 0;
+            let targets = snap.targets(p);
+            // Keep the size you scrolled to until you point at something else.
+            if !self.scrolled || targets.rects != self.targets.rects {
+                self.level = targets.best;
+                self.scrolled = false;
             }
-            self.level = self.level.min(candidates.len().saturating_sub(1));
-            self.candidates = candidates;
+            self.targets = targets;
             self.key = Some(key);
         }
         // Scroll up to grow to the enclosing area, down to shrink back.
@@ -269,16 +272,17 @@ impl Hover {
         });
         if self.scroll.abs() >= 24.0 {
             if self.scroll > 0.0 {
-                self.level = (self.level + 1).min(self.candidates.len().saturating_sub(1));
+                self.level = (self.level + 1).min(self.targets.rects.len().saturating_sub(1));
             } else {
                 self.level = self.level.saturating_sub(1);
             }
             self.scroll = 0.0;
+            self.scrolled = true;
         }
     }
 
     fn highlight(&self) -> Option<Rect> {
-        self.candidates.get(self.level).copied()
+        self.targets.rects.get(self.level).copied()
     }
 }
 
@@ -404,9 +408,10 @@ impl Overlay {
                     })
                     .or(cursor),
                 key: None,
-                candidates: Vec::new(),
+                targets: Targets::default(),
                 level: 0,
                 scroll: 0.0,
+                scrolled: false,
             },
             save: (cfg.save.enabled && !text).then_some(cfg.save),
             jobs,

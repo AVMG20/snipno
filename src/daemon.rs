@@ -287,7 +287,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             // macOS: the status item must be created once the event loop is running.
             Event::NewEvents(StartCause::Init) => {
                 let tray_px = icon::tray_icon(44);
-                let built = Icon::from_rgba(icon::to_rgba(&tray_px), 44, 44)
+                let built = Icon::from_rgba(icon::to_rgba(&tray_px), tray_px.width(), tray_px.height())
                     .map_err(|e| e.to_string())
                     .and_then(|icon| {
                         TrayIconBuilder::new()

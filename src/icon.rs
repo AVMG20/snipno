@@ -38,10 +38,13 @@ pub fn app_icon(size: u32) -> Pixmap {
     pm
 }
 
-pub fn tray_icon(size: u32) -> Pixmap {
-    let mut pm = Pixmap::new(size, size).expect("non-zero icon size");
-    let s = size as f32;
-    draw_glyph(&mut pm, s / 2.0, s / 2.0, s * 0.46, s * 0.085, Color::BLACK);
+/// `height` fills the menu bar's 22pt icon area. The glyph takes three quarters of it, about as
+/// tall as the system's own icons, and the canvas is narrower so there's no extra space beside it.
+pub fn tray_icon(height: u32) -> Pixmap {
+    let h = height as f32;
+    let mut pm = Pixmap::new((h * 0.75).round() as u32, height).expect("non-zero icon size");
+    let cx = pm.width() as f32 / 2.0;
+    draw_glyph(&mut pm, cx, h / 2.0, h * 0.335, h * 0.073, Color::BLACK);
     pm
 }
 
@@ -114,7 +117,7 @@ pub fn write_png(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let out = args.first().ok_or("usage: snipno icon <out.png> [size] [--tray]")?;
     let size = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1024);
     let pm = if args.iter().any(|a| a == "--tray") { tray_icon(size) } else { app_icon(size) };
-    xcap::image::RgbaImage::from_raw(size, size, to_rgba(&pm))
+    xcap::image::RgbaImage::from_raw(pm.width(), pm.height(), to_rgba(&pm))
         .ok_or("icon buffer size mismatch")?
         .save(out)?;
     Ok(())

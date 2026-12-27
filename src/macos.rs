@@ -1,4 +1,4 @@
-//! The two bits of AppKit/CoreGraphics that winit/eframe don't expose.
+//! The bits of AppKit/CoreGraphics that winit/eframe don't expose.
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -17,6 +17,8 @@ mod imp {
     unsafe extern "C" {
         fn CGEventCreate(source: *const c_void) -> *mut c_void;
         fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
+        fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
+        fn CGEventSourceFlagsState(state: i32) -> u64;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -36,6 +38,20 @@ mod imp {
             CFRelease(event);
             Some((p.x, p.y))
         }
+    }
+
+    const COMBINED_SESSION_STATE: i32 = 0;
+    const FLAG_COMMAND: u64 = 1 << 20;
+
+    /// Is this mouse button (0 left, 1 right, 2 middle…) physically down, whichever window has
+    /// the mouse?
+    pub fn mouse_down(button: u32) -> bool {
+        unsafe { CGEventSourceButtonState(COMBINED_SESSION_STATE, button) }
+    }
+
+    /// Is ⌘ physically down, whichever window has the keyboard?
+    pub fn command_down() -> bool {
+        unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) & FLAG_COMMAND != 0 }
     }
 
     const NS_SCREEN_SAVER_WINDOW_LEVEL: isize = 1000;
@@ -63,6 +79,12 @@ mod imp {
 mod imp {
     pub fn cursor_position() -> Option<(f64, f64)> {
         None
+    }
+    pub fn mouse_down(_: u32) -> bool {
+        true // unknown: wait for the window's own release event
+    }
+    pub fn command_down() -> bool {
+        false
     }
     pub fn float_above_everything(_: &impl raw_window_handle::HasWindowHandle) {}
 }

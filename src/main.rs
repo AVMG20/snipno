@@ -2,6 +2,7 @@ mod adjust;
 mod annotate;
 mod config;
 mod daemon;
+mod drag;
 mod hotkey;
 mod icon;
 mod macos;

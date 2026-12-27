@@ -25,13 +25,16 @@ During development, `cargo run` starts the daemon from your terminal. In that ca
 | Scroll while hovering | grow to the enclosing area (panel → window → screen) or shrink back |
 | Drag (Select tool) | copy a custom region; a magnifier shows the exact pixels under the cursor |
 | hold `⌘` while releasing the mouse (or clicking a highlight) | keep the selection open: drag inside to move it, drag an edge or handle to resize, let go of `⌘` to copy |
-| `S` `P` `A` `R` `E` `N` `B` | Select, Pen, Arrow, Box, Circle, Numbered marker, Pixelate (change them in Settings → Tool shortcuts) |
+| `S` `P` `A` `R` `E` `T` `N` `B` | Select, Pen, Arrow, Box, Circle, Text, Numbered marker, Pixelate (change them in Settings → Tool shortcuts) |
+| Text | click and type; `↩` when you're done, `⇧↩` for a new line. The colour and thickness buttons set its colour and size. Click a text to change it, drag it to move it |
 | Numbered marker | click to drop ①, ②, ③…; drag to place one precisely. Undo removes the last one, so the next number follows on |
 | Pixelate | drag over passwords, emails or names to hide them behind big blocks |
 | hold `⇧` | square box / perfect circle |
 | `⌘Z` | while dragging or holding a selection open: drop it and start over; otherwise undo the last drawing |
 | `↩` / **Full screen** | copy the whole screen |
-| `Esc` | drop a selection held open, otherwise cancel |
+| `Esc` | drop the text you're typing or a selection held open, otherwise cancel |
+
+A drag that goes on to another display keeps going along the edge of the one it started on.
 
 ## Extract text
 
@@ -62,14 +65,14 @@ One binary, three modes:
 
 Smart selection (`src/snap.rs`) combines the window list with long straight edges found in the screenshot, so hovering highlights panels and cards as well as whole windows. It deliberately ignores small controls such as buttons and text fields, since you usually want the block around them.
 
-Drawings are stored in window points. While you draw, egui paints them on screen. When you copy, `tiny-skia` draws them onto the captured pixels at the Retina scale (`src/annotate.rs`). The logo (`src/icon.rs`) is also drawn in code: `snipno icon out.png 1024` renders it.
+Drawings are stored in window points. While you draw, egui paints them on screen. When you copy, `tiny-skia` draws them onto the captured pixels at the Retina scale (`src/annotate.rs`). Text is copied from egui's own font texture, so it comes out exactly as you saw it. The logo (`src/icon.rs`) is also drawn in code: `snipno icon out.png 1024` renders it.
 
 ## Debugging the UI
 
 - `SNIPNO_SNAPSHOT=out.png snipno capture` (or `settings`) renders the window, saves what egui drew to `out.png` and quits. You can check the UI this way without Screen Recording permission.
 - `SNIPNO_DEBUG=1 snipno capture` prints the frame rate and the number of pointer samples per second.
 
-`cargo test` covers cropping and rendering, hotkey parsing and formatting, and the icon. None of it needs a display or screen permission.
+`cargo test` covers cropping and rendering, the overlay's mouse and keyboard handling, hotkey parsing and formatting, and the icon. None of it needs a display or screen permission.
 
 ## License
 

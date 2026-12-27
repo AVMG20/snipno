@@ -245,7 +245,7 @@ impl Settings {
             for (target, name) in GLOBAL {
                 separator(ui);
                 ui.horizontal(|ui| {
-                    ui.set_min_height(38.0);
+                    ui.set_min_height(34.0);
                     ui.label(RichText::new(name).size(13.0).color(theme::TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.recording == Some(target) {
@@ -305,7 +305,7 @@ impl Settings {
             for tool in toolbar::TOOL_ORDER {
                 separator(ui);
                 ui.horizontal(|ui| {
-                    ui.set_min_height(38.0);
+                    ui.set_min_height(34.0);
                     ui.label(RichText::new(toolbar::tool_name(tool)).size(13.0).color(theme::TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.recording == Some(Target::Tool(tool)) {
@@ -324,7 +324,13 @@ impl Settings {
                             ui.allocate_ui_with_layout(
                                 vec2(140.0, 24.0),
                                 egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| chips(ui, key, 12.5),
+                                |ui| {
+                                    if key.is_empty() {
+                                        ui.label(RichText::new("None").size(12.5).color(theme::FAINT));
+                                    } else {
+                                        chips(ui, key, 12.5);
+                                    }
+                                },
                             );
                         }
                     });

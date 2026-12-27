@@ -4,9 +4,18 @@
 //!
 //! Two kinds are special: **pixelate** boxes replace the screenshot underneath with big blocks
 //! (see [`Mosaic`]) and are always applied before any other shape, and **numbered markers** are
-//! badges whose digits are drawn as strokes (see [`digit_strokes`]), since tiny-skia has no text.
+//! badges whose digits are drawn as strokes (see [`digit_strokes`]).
+//!
+//! **Text** is laid out by egui in both cases. tiny-skia has no text, so for the copy the glyphs
+//! are taken from egui's own font texture (see [`TextInk`]): what you typed is what you get.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use crate::theme;
+use eframe::egui::{
+    self, Color32, ColorImage, FontId, Galley, Pos2, Rect, Stroke, StrokeKind, Vec2,
+    epaint::text::FontsView,
+    text::LayoutJob,
+};
+use std::sync::Arc;
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Transform};
 use xcap::image::{RgbaImage, imageops};
 
@@ -19,6 +28,7 @@ pub enum Tool {
     Ellipse,
     Pixelate,
     Number,
+    Text,
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +40,8 @@ pub enum Kind {
     Pixelate(Pos2, Pos2),
     /// Badge centre and the number on it.
     Number(Pos2, u32),
+    /// Top-left corner, the text, and the width at which it wraps.
+    Text { at: Pos2, text: String, wrap: f32 },
 }
 
 #[derive(Clone, Debug)]
@@ -50,8 +62,30 @@ impl Shape {
             Tool::Ellipse => Kind::Ellipse(at, at),
             Tool::Pixelate => Kind::Pixelate(at, at),
             Tool::Number => Kind::Number(at, number),
+            Tool::Text => return None, // typed, not dragged: see `Shape::text`
         };
         Some(Shape { kind, color, width })
+    }
+
+    /// A piece of text with its first line centred on `at`, wrapping at the right screen edge.
+    pub fn text(at: Pos2, color: Color32, width: f32, screen: Rect) -> Shape {
+        const MIN_WRAP: f32 = 160.0;
+        let x = at.x.min(screen.max.x - MIN_WRAP).max(screen.min.x);
+        let y = (at.y - font_size(width) * 0.6).max(screen.min.y);
+        let wrap = (screen.max.x - x - 8.0).max(MIN_WRAP / 2.0);
+        Shape { kind: Kind::Text { at: Pos2::new(x, y), text: String::new(), wrap }, color, width }
+    }
+
+    /// How egui should lay out a text shape; `None` for the others.
+    pub fn text_job(&self) -> Option<LayoutJob> {
+        let Kind::Text { text, wrap, .. } = &self.kind else { return None };
+        Some(text_job(text, self.width, self.color, *wrap))
+    }
+
+    /// The area a text shape covers; `None` for the others.
+    pub fn text_rect(&self, fonts: &mut FontsView<'_>) -> Option<Rect> {
+        let Kind::Text { at, .. } = &self.kind else { return None };
+        Some(fonts.layout_job(self.text_job()?).rect.translate(at.to_vec2()))
     }
 
     /// `square` (Shift held) keeps rectangles square and ellipses circular.
@@ -67,7 +101,7 @@ impl Shape {
                 *end = if square { square_end(*start, p) } else { p };
             }
             // Dragging a marker moves it, so you can place it precisely.
-            Kind::Number(at, _) => *at = p,
+            Kind::Number(at, _) | Kind::Text { at, .. } => *at = p,
         }
     }
 
@@ -77,6 +111,7 @@ impl Shape {
             Kind::Arrow(a, b) | Kind::Rect(a, b) | Kind::Ellipse(a, b) => a.distance(*b) < 3.0,
             Kind::Pixelate(a, b) => (a.x - b.x).abs() < 3.0 || (a.y - b.y).abs() < 3.0,
             Kind::Number(..) => false,
+            Kind::Text { text, .. } => text.trim().is_empty(),
         }
     }
 
@@ -109,6 +144,11 @@ impl Shape {
                 painter.add(egui::Shape::ellipse_stroke(r.center(), r.size() / 2.0, stroke));
             }
             Kind::Pixelate(..) => {}
+            Kind::Text { at, .. } => {
+                if let Some(job) = self.text_job() {
+                    painter.galley(*at, painter.layout_job(job), self.color);
+                }
+            }
             Kind::Number(at, n) => {
                 let badge = Badge::new(*at, *n, self.width, self.color);
                 painter.circle_filled(*at, badge.radius, self.color);
@@ -152,7 +192,7 @@ impl Shape {
             }
             Kind::Rect(a, b) => stroke_path(sk_rect(*a, *b).map(PathBuilder::from_rect)),
             Kind::Ellipse(a, b) => stroke_path(sk_rect(*a, *b).and_then(PathBuilder::from_oval)),
-            Kind::Pixelate(..) => {} // applied to the pixels beforehand, see `render`
+            Kind::Pixelate(..) | Kind::Text { .. } => {} // drawn by `render` itself
             Kind::Number(at, n) => {
                 let badge = Badge::new(*at, *n, self.width, self.color);
                 if let Some(circle) = PathBuilder::from_circle(at.x, at.y, badge.radius) {
@@ -170,6 +210,101 @@ impl Shape {
                 }
             }
         }
+    }
+}
+
+/// How egui should lay out `text`; `width` is the stroke-width preset.
+pub fn text_job(text: &str, width: f32, color: Color32, wrap: f32) -> LayoutJob {
+    LayoutJob::simple(text.into(), FontId::new(font_size(width), theme::label_family()), color, wrap)
+}
+
+/// Text size in points for a stroke-width preset (2.5 / 5 / 9 give 17 / 24 / 35).
+pub fn font_size(width: f32) -> f32 {
+    (10.0 + width * 2.8).round()
+}
+
+/// The text shapes laid out by egui, with the font texture holding their glyphs: everything
+/// [`render`] needs to put the same text into the copied image.
+pub struct TextInk {
+    /// One per shape, `None` for shapes that aren't text.
+    galleys: Vec<Option<Arc<Galley>>>,
+    atlas: ColorImage,
+}
+
+impl TextInk {
+    /// `None` when there's no text to draw.
+    pub fn new(shapes: &[Shape], fonts: &mut FontsView<'_>) -> Option<TextInk> {
+        let galleys: Vec<_> = shapes.iter().map(|s| s.text_job().map(|job| fonts.layout_job(job))).collect();
+        // Only now does the texture hold every glyph.
+        galleys.iter().any(Option::is_some).then(|| TextInk { galleys, atlas: fonts.image() })
+    }
+
+    /// Draw text shape number `index` with its top-left corner at `at`. `scale` is image pixels
+    /// per point and `offset` the top-left pixel of `pixmap` in the full screenshot.
+    fn draw(&self, pixmap: &mut Pixmap, index: usize, at: Pos2, color: Color32, scale: f32, offset: Vec2) {
+        let Some(Some(galley)) = self.galleys.get(index) else { return };
+        // On whole screen pixels, like egui does.
+        let ppp = galley.pixels_per_point;
+        let at = Pos2::new((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp);
+        for row in &galley.rows {
+            let origin = at + row.pos.to_vec2();
+            for glyph in row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()) {
+                let Some(corner) = row.visuals.mesh.vertices.get(glyph.first_vertex as usize) else { continue };
+                let min = (origin + corner.pos.to_vec2()).to_vec2() * scale - offset;
+                let target = Rect::from_min_size(min.to_pos2(), glyph.uv_rect.size * scale);
+                let [u0, v0] = glyph.uv_rect.min.map(f32::from);
+                let [u1, v1] = glyph.uv_rect.max.map(f32::from);
+                let texels = Rect::from_min_max(Pos2::new(u0, v0), Pos2::new(u1, v1));
+                // Colour glyphs (emoji) keep their own colours.
+                let tint = if glyph.is_color { Color32::WHITE } else { color };
+                self.draw_glyph(pixmap, target, texels, tint);
+            }
+        }
+    }
+
+    /// Blend the `texels` part of the font texture over the `target` pixels.
+    fn draw_glyph(&self, pixmap: &mut Pixmap, target: Rect, texels: Rect, tint: Color32) {
+        let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
+        // Pixels whose centre lies inside `target`.
+        let first = |v: f32| ((v - 0.5).ceil() as i32).max(0);
+        let (x0, x1) = (first(target.min.x), first(target.max.x).min(w));
+        let (y0, y1) = (first(target.min.y), first(target.max.y).min(h));
+        let step = texels.size() / target.size();
+        let data = pixmap.data_mut();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let at = texels.min + (Pos2::new(x as f32 + 0.5, y as f32 + 0.5) - target.min) * step;
+                let ink = self.sample(at, texels);
+                if ink[3] <= 0.0 {
+                    continue;
+                }
+                let i = (y * w + x) as usize * 4;
+                let keep = 1.0 - ink[3] * tint.a() as f32 / 255.0;
+                for (c, t) in tint.to_array().into_iter().enumerate() {
+                    data[i + c] = (ink[c] * t as f32 + data[i + c] as f32 * keep).round().min(255.0) as u8;
+                }
+            }
+        }
+    }
+
+    /// Bilinear sample at `p`, premultiplied and 0–1, kept inside `texels` so neighbouring glyphs
+    /// don't bleed in. When image and screen pixels line up it's exactly one texel.
+    fn sample(&self, p: Pos2, texels: Rect) -> [f32; 4] {
+        let p = p - Vec2::splat(0.5);
+        let (fx, fy) = (p.x - p.x.floor(), p.y - p.y.floor());
+        let mut out = [0.0; 4];
+        for (dx, dy, weight) in
+            [(0.0, 0.0, (1.0 - fx) * (1.0 - fy)), (1.0, 0.0, fx * (1.0 - fy)), (0.0, 1.0, (1.0 - fx) * fy), (1.0, 1.0, fx * fy)]
+        {
+            let x = (p.x.floor() + dx).clamp(texels.min.x, texels.max.x - 1.0) as usize;
+            let y = (p.y.floor() + dy).clamp(texels.min.y, texels.max.y - 1.0) as usize;
+            if let Some(texel) = self.atlas.pixels.get(y * self.atlas.size[0] + x) {
+                for (o, c) in out.iter_mut().zip(texel.to_array()) {
+                    *o += weight * c as f32 / 255.0;
+                }
+            }
+        }
+        out
     }
 }
 
@@ -392,8 +527,16 @@ pub fn pixel_rect(selection: Rect, scale: f32, img_w: u32, img_h: u32) -> (u32, 
 
 /// Crop `base` to `selection` (window points) and burn the annotations into it.
 /// `scale` is image pixels per window point (2.0 on Retina). `mosaic` must be set when any
-/// shape is a pixelate box (made from `base` at the same `scale`).
-pub fn render(base: &RgbaImage, shapes: &[Shape], scale: f32, selection: Rect, mosaic: Option<&Mosaic>) -> RgbaImage {
+/// shape is a pixelate box (made from `base` at the same `scale`), and `text` when any is text
+/// (made from the same `shapes`).
+pub fn render(
+    base: &RgbaImage,
+    shapes: &[Shape],
+    scale: f32,
+    selection: Rect,
+    mosaic: Option<&Mosaic>,
+    text: Option<&TextInk>,
+) -> RgbaImage {
     let (x, y, w, h) = pixel_rect(selection, scale, base.width(), base.height());
     let mut cropped = imageops::crop_imm(base, x, y, w, h).to_image();
     // Pixelate first, so drawings on top stay sharp (the overlay paints them in this order too).
@@ -416,8 +559,12 @@ pub fn render(base: &RgbaImage, shapes: &[Shape], scale: f32, selection: Rect, m
     };
 
     let transform = Transform::from_row(scale, 0.0, 0.0, scale, -(x as f32), -(y as f32));
-    for shape in shapes {
-        shape.rasterise(&mut pixmap, transform);
+    for (i, shape) in shapes.iter().enumerate() {
+        if let (Kind::Text { at, .. }, Some(text)) = (&shape.kind, text) {
+            text.draw(&mut pixmap, i, *at, shape.color, scale, Vec2::new(x as f32, y as f32));
+        } else {
+            shape.rasterise(&mut pixmap, transform);
+        }
     }
     // Opaque background + source-over keeps every pixel opaque, so premultiplied == straight.
     RgbaImage::from_raw(w, h, pixmap.take()).expect("pixmap size matches image")
@@ -434,7 +581,7 @@ mod tests {
     #[test]
     fn crops_at_retina_scale() {
         let base = RgbaImage::from_pixel(200, 100, WHITE);
-        let out = render(&base, &[], 2.0, Rect::from_min_max(pos2(10.0, 10.0), pos2(40.0, 30.0)), None);
+        let out = render(&base, &[], 2.0, Rect::from_min_max(pos2(10.0, 10.0), pos2(40.0, 30.0)), None, None);
         assert_eq!(out.dimensions(), (60, 40));
     }
 
@@ -455,7 +602,7 @@ mod tests {
             width: 4.0,
         };
         // Select 10..90 pt at 2× → 160×160 px, rect edge at (20-10)*2 = 20 px.
-        let out = render(&base, &[shape], 2.0, Rect::from_min_max(pos2(10.0, 10.0), pos2(90.0, 90.0)), None);
+        let out = render(&base, &[shape], 2.0, Rect::from_min_max(pos2(10.0, 10.0), pos2(90.0, 90.0)), None, None);
         assert_eq!(out.dimensions(), (160, 160));
         assert_eq!(out.get_pixel(20, 80).0, [255, 0, 0, 255], "left edge is red");
         assert_eq!(out.get_pixel(80, 80).0, [255, 255, 255, 255], "inside stays white");
@@ -497,7 +644,7 @@ mod tests {
         let shape = Shape { kind: Kind::Pixelate(pos2(5.0, 0.0), pos2(25.0, 20.0)), color: Color32::RED, width: 2.0 };
         // Select from x=5 so the crop is offset from the block grid.
         let sel = Rect::from_min_max(pos2(5.0, 0.0), pos2(40.0, 20.0));
-        let out = render(&base, &[shape], 1.0, sel, Some(&mosaic));
+        let out = render(&base, &[shape], 1.0, sel, Some(&mosaic), None);
         assert_eq!(out.get_pixel(0, 0).0, [0, 0, 0, 255], "x=5 lies in the all-black block");
         assert_eq!(out.get_pixel(6, 0).0, [127, 127, 127, 255], "x=11 lies in the mixed block");
         assert_eq!(out.get_pixel(25, 0).0, [255, 255, 255, 255], "x=30 is outside the box");
@@ -507,12 +654,54 @@ mod tests {
     fn numbered_marker_is_a_filled_badge_with_contrasting_digits() {
         let base = RgbaImage::from_pixel(100, 100, WHITE);
         let shape = Shape { kind: Kind::Number(pos2(50.0, 50.0), 7), color: Color32::from_rgb(56, 152, 255), width: 5.0 };
-        let out = render(&base, &[shape], 1.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)), None);
+        let out = render(&base, &[shape], 1.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)), None, None);
         assert_eq!(out.get_pixel(50, 37).0, [56, 152, 255, 255], "badge fill (radius 14.5)");
         assert_eq!(out.get_pixel(50, 70).0, [255, 255, 255, 255], "outside the badge");
         // The 7's top bar (y ≈ 43.1, 2pt thick) is white ink on the blue badge.
         assert_eq!(out.get_pixel(50, 43).0, [255, 255, 255, 255]);
         assert!(digit_strokes(8).len() == 2 && (0..10).all(|d| !digit_strokes(d).is_empty()));
+    }
+
+    fn text_shape(text: &str, at: Pos2, color: Color32) -> Shape {
+        Shape { kind: Kind::Text { at, text: text.into(), wrap: 500.0 }, color, width: 5.0 }
+    }
+
+    /// Lay out and render `shapes` on white the way the overlay does.
+    fn render_text(shapes: &[Shape], ppp: f32, scale: f32, sel: Rect) -> RgbaImage {
+        let mut fonts = egui::epaint::text::Fonts::new(Default::default(), theme::fonts());
+        let ink = TextInk::new(shapes, &mut fonts.with_pixels_per_point(ppp));
+        render(&RgbaImage::from_pixel(600, 200, WHITE), shapes, scale, sel, None, ink.as_ref())
+    }
+
+    #[test]
+    fn text_is_burned_in_its_colour_and_follows_the_crop() {
+        let shape = text_shape("Hello HHH\nsecond", pos2(20.0, 10.0), Color32::RED);
+        let full = render_text(std::slice::from_ref(&shape), 2.0, 2.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 100.0)));
+        let ink = |img: &RgbaImage| img.enumerate_pixels().filter(|(.., p)| p.0 == [255, 0, 0, 255]).map(|(x, y, _)| (x, y)).collect::<Vec<_>>();
+        let solid = ink(&full);
+        assert!(solid.len() > 500, "letters have solid red cores, got {} pixels", solid.len());
+        assert!(solid.iter().all(|(x, y)| *x >= 40 && *y >= 20), "nothing left of or above the text");
+        assert!(solid.iter().any(|(_, y)| *y > 80), "the second line is there");
+        assert!(full.pixels().all(|p| p.0[3] == 255));
+
+        let cropped = render_text(&[shape], 2.0, 2.0, Rect::from_min_max(pos2(15.0, 5.0), pos2(300.0, 100.0)));
+        let moved: Vec<_> = solid.iter().map(|(x, y)| (x - 30, y - 10)).collect();
+        assert_eq!(ink(&cropped), moved);
+    }
+
+    #[test]
+    fn text_scales_when_the_screenshot_is_not_at_screen_scale() {
+        let shape = text_shape("HHHH", pos2(20.0, 10.0), Color32::BLACK);
+        let sel = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 100.0));
+        let right = |img: RgbaImage| img.enumerate_pixels().filter(|(.., p)| p.0[0] < 128).map(|(x, ..)| x).max().unwrap() as f32;
+        let (one, two) = (right(render_text(std::slice::from_ref(&shape), 2.0, 1.0, sel)), right(render_text(&[shape], 2.0, 2.0, sel)));
+        assert!((two / one - 2.0).abs() < 0.05, "{one} {two}");
+    }
+
+    #[test]
+    fn blank_text_is_dropped() {
+        assert!(text_shape(" \n", Pos2::ZERO, Color32::RED).is_trivial());
+        assert!(!text_shape("x", Pos2::ZERO, Color32::RED).is_trivial());
     }
 
     #[test]

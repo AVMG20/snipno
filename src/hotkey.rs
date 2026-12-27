@@ -33,7 +33,7 @@ pub fn from_key_press(key: Key, mods: Modifiers) -> Option<String> {
 pub fn tool_key_from_press(key: Key, mods: Modifiers) -> Result<String, &'static str> {
     match key {
         Key::Escape => return Err("Esc closes the capture"),
-        Key::Enter => return Err("↩ copies the whole screen"),
+        Key::Enter => return Err("Enter copies the whole screen"),
         Key::Z if mods.mac_cmd || mods.ctrl => return Err("⌘Z is undo"),
         _ => {}
     }
@@ -131,7 +131,7 @@ fn pretty_key(k: &str) -> String {
     let k = k.strip_prefix("Key").or_else(|| k.strip_prefix("Digit")).unwrap_or(k);
     match k {
         "Space" => "Space",
-        "Enter" => "↩",
+        "Enter" => "Enter",
         "Tab" => "⇥",
         "Backspace" => "⌫",
         "Delete" => "⌦",

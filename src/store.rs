@@ -100,12 +100,8 @@ fn forget_missing(entries: &mut [Entry]) {
 }
 
 fn write_history(entries: &[Entry]) -> io::Result<()> {
-    let path = history_path();
     let json = serde_json::to_string_pretty(entries).map_err(io::Error::other)?;
-    // Write then rename, so the daemon never reads a half-written file.
-    let tmp = path.with_file_name(format!("history.{}.tmp", std::process::id()));
-    fs::write(&tmp, json)?;
-    fs::rename(&tmp, &path)
+    config::write_atomic(&history_path(), &json)
 }
 
 /// Trim the history: saved files beyond the newest `keep` (0: no limit) are returned for

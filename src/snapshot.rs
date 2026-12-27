@@ -8,15 +8,19 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 use xcap::image::RgbaImage;
 
-/// Frames to wait so fonts, textures and fade-ins have settled.
+/// Frames and time to wait so fonts, textures and fade-ins have settled.
 const SETTLE_FRAMES: u32 = 30;
+const SETTLE_TIME: Duration = Duration::from_millis(400);
 
 pub struct Snapshot {
     path: PathBuf,
     frame: u32,
+    since: Instant,
+    asked: bool,
     done: Arc<AtomicBool>,
 }
 
@@ -25,6 +29,8 @@ impl Snapshot {
         std::env::var_os("SNIPNO_SNAPSHOT").map(|p| Self {
             path: p.into(),
             frame: 0,
+            since: Instant::now(),
+            asked: false,
             done: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -32,7 +38,8 @@ impl Snapshot {
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.frame += 1;
         ctx.request_repaint();
-        if self.frame == SETTLE_FRAMES {
+        if !self.asked && self.frame >= SETTLE_FRAMES && self.since.elapsed() >= SETTLE_TIME {
+            self.asked = true;
             let (path, done, repaint) = (self.path.clone(), self.done.clone(), ctx.clone());
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let rgba = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();

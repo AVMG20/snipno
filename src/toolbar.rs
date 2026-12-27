@@ -19,18 +19,26 @@ pub const COLORS: [(Color32, &str); 6] = [
 pub const WIDTHS: [(f32, &str); 3] = [(2.5, "Thin"), (5.0, "Medium"), (9.0, "Thick")];
 
 /// Toolbar order. Their keyboard shortcuts come from the config (`config::ToolKeys`).
-const TOOLS: [(Tool, Icon, &str); 7] = [
+const TOOLS: [(Tool, Icon, &str); 8] = [
     (Tool::Select, Icon::Select, "Select area"),
     (Tool::Pen, Icon::Pen, "Pen"),
     (Tool::Arrow, Icon::Arrow, "Arrow"),
     (Tool::Rect, Icon::Rect, "Rectangle  ·  ⇧ for square"),
     (Tool::Ellipse, Icon::Ellipse, "Ellipse  ·  ⇧ for circle"),
+    (Tool::Text, Icon::Type, "Text  ·  click and type"),
     (Tool::Number, Icon::Number, "Numbered marker  ·  click to place 1, 2, 3…"),
     (Tool::Pixelate, Icon::Pixelate, "Pixelate  ·  hide passwords, emails, names"),
 ];
 
-pub const TOOL_ORDER: [Tool; 7] =
-    [TOOLS[0].0, TOOLS[1].0, TOOLS[2].0, TOOLS[3].0, TOOLS[4].0, TOOLS[5].0, TOOLS[6].0];
+pub const TOOL_ORDER: [Tool; TOOLS.len()] = {
+    let mut order = [Tool::Select; TOOLS.len()];
+    let mut i = 0;
+    while i < order.len() {
+        order[i] = TOOLS[i].0;
+        i += 1;
+    }
+    order
+};
 
 /// Display name per tool, for the settings window.
 pub fn tool_name(tool: Tool) -> &'static str {
@@ -42,6 +50,7 @@ pub fn tool_name(tool: Tool) -> &'static str {
         Tool::Ellipse => "Ellipse",
         Tool::Pixelate => "Pixelate",
         Tool::Number => "Numbered marker",
+        Tool::Text => "Text",
     }
 }
 
@@ -67,7 +76,10 @@ pub struct State<'a> {
 #[derive(Clone, Copy)]
 enum Icon {
     Select,
+    /// Extract text.
     Text,
+    /// The tool that writes text.
+    Type,
     Pen,
     Arrow,
     Rect,
@@ -99,7 +111,7 @@ pub fn show(ctx: &egui::Context, st: State<'_>) -> Option<Action> {
                             let _ = icon_button(ui, Icon::Text, true, true).on_hover_text("Copy text  ·  select an area");
                             divider(ui);
                             if icon_button(ui, Icon::Screen, false, true)
-                                .on_hover_text(tip("Copy all text on this screen", "↩"))
+                                .on_hover_text(tip("Copy all text on this screen", "Enter"))
                                 .clicked()
                             {
                                 action = Some(Action::FullScreen);
@@ -137,7 +149,7 @@ pub fn show(ctx: &egui::Context, st: State<'_>) -> Option<Action> {
                             action = Some(Action::Undo);
                         }
                         if icon_button(ui, Icon::Screen, false, true)
-                            .on_hover_text(tip("Copy full screen", "↩"))
+                            .on_hover_text(tip("Copy full screen", "Enter"))
                             .clicked()
                         {
                             action = Some(Action::FullScreen);
@@ -273,6 +285,11 @@ fn paint_icon(p: &Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[at(a + arm, b), at(a, b), at(a, b - arm)]);
             line(&[at(5.0, 5.0), at(11.0, 5.0)]);
             line(&[at(8.0, 5.0), at(8.0, 11.5)]);
+        }
+        Icon::Type => {
+            line(&[at(2.5, 5.0), at(2.5, 2.5), at(13.5, 2.5), at(13.5, 5.0)]);
+            line(&[at(8.0, 2.5), at(8.0, 13.5)]);
+            line(&[at(5.5, 13.5), at(10.5, 13.5)]);
         }
         Icon::Pen => {
             // Pencil at 45°: body, tip and the ferrule line.

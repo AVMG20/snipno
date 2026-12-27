@@ -2,8 +2,8 @@
 //! borders, one orange accent, the macOS system font.
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText,
-    Shadow, Stroke, TextStyle, vec2,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Margin,
+    RichText, Shadow, Stroke, TextStyle, epaint::text::VariationCoords, vec2,
 };
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ pub fn shadow() -> Shadow {
 
 pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
-    install_fonts(ctx);
+    ctx.set_fonts(fonts());
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Heading, FontId::proportional(17.0)),
@@ -72,8 +72,13 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
+/// The font for text drawn on a screenshot: semibold, so it stands out on a busy background.
+pub fn label_family() -> FontFamily {
+    FontFamily::Name("label".into())
+}
+
 /// Prefer San Francisco (proportional + mono); fall back to egui's bundled fonts.
-fn install_fonts(ctx: &egui::Context) {
+pub fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     for (name, path, family) in [
         ("sf", "/System/Library/Fonts/SFNS.ttf", FontFamily::Proportional),
@@ -84,7 +89,16 @@ fn install_fonts(ctx: &egui::Context) {
             fonts.families.entry(family).or_default().insert(0, name.into());
         }
     }
-    ctx.set_fonts(fonts);
+    let mut label = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if let Some(sf) = fonts.font_data.get("sf") {
+        // The same file at another weight; the bytes are shared.
+        let tweak = FontTweak { coords: VariationCoords::new([(b"wght", 600.0)]), ..Default::default() };
+        let semibold = FontData::clone(sf).tweak(tweak);
+        fonts.font_data.insert("sf-semibold".into(), Arc::new(semibold));
+        label.insert(0, "sf-semibold".into());
+    }
+    fonts.families.insert(label_family(), label);
+    fonts
 }
 
 /// A keyboard key chip, e.g. `⌘` `⇧` `2`.

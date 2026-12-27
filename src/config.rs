@@ -1,6 +1,9 @@
 use crate::annotate::Tool;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 /// ⌘⇧2 — next to the built-in ⌘⇧3/4/5 screenshot shortcuts, which macOS keeps for itself.
 pub const DEFAULT_HOTKEY: &str = "cmd+shift+2";
@@ -102,6 +105,7 @@ pub struct ToolKeys {
     pub ellipse: String,
     pub pixelate: String,
     pub number: String,
+    pub text: String,
 }
 
 impl Default for ToolKeys {
@@ -114,6 +118,7 @@ impl Default for ToolKeys {
             ellipse: "E".into(),
             pixelate: "B".into(),
             number: "N".into(),
+            text: "T".into(),
         }
     }
 }
@@ -128,6 +133,7 @@ impl ToolKeys {
             Tool::Ellipse => &self.ellipse,
             Tool::Pixelate => &self.pixelate,
             Tool::Number => &self.number,
+            Tool::Text => &self.text,
         }
     }
 
@@ -140,6 +146,7 @@ impl ToolKeys {
             Tool::Ellipse => self.ellipse = key,
             Tool::Pixelate => self.pixelate = key,
             Tool::Number => self.number = key,
+            Tool::Text => self.text = key,
         }
     }
 }
@@ -153,10 +160,23 @@ pub fn path() -> PathBuf {
 
 /// Missing or unreadable config falls back to defaults.
 pub fn load() -> Config {
-    fs::read_to_string(path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    fs::read_to_string(path()).ok().and_then(|s| parse(&s)).unwrap_or_default()
+}
+
+fn parse(text: &str) -> Option<Config> {
+    let mut config: Config = serde_json::from_str(text).ok()?;
+    // The text tool came later: a config from before it may already use `T` for another tool,
+    // and that choice wins.
+    let keys = &mut config.tool_keys;
+    let taken = |key: &str| {
+        [&keys.select, &keys.pen, &keys.arrow, &keys.rect, &keys.ellipse, &keys.pixelate, &keys.number]
+            .into_iter()
+            .any(|k| k.eq_ignore_ascii_case(key))
+    };
+    if taken(&keys.text) {
+        keys.text = String::new();
+    }
+    Some(config)
 }
 
 /// Older versions stored upload settings, including an API token in plain text. Rewrite the
@@ -164,10 +184,10 @@ pub fn load() -> Config {
 pub fn drop_old_settings() {
     let Ok(text) = fs::read_to_string(path()) else { return };
     let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&text) else { return };
-    if map.contains_key("upload") {
-        if let Ok(config) = serde_json::from_str::<Config>(&text) {
-            let _ = save(&config);
-        }
+    if map.contains_key("upload")
+        && let Some(config) = parse(&text)
+    {
+        let _ = save(&config);
     }
 }
 
@@ -177,5 +197,27 @@ pub fn save(config: &Config) -> io::Result<()> {
         fs::create_dir_all(dir)?;
     }
     let json = serde_json::to_string_pretty(config).map_err(io::Error::other)?;
-    fs::write(path, json)
+    write_atomic(&path, &json)
+}
+
+/// Write to a temporary file and rename it, so another snipno process never reads half a file.
+pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+    // Through a symlink (a config kept in a dotfiles folder), replace the file it points to.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, text)?;
+    fs::rename(&tmp, &path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_configs_get_the_text_tool_unless_its_key_is_taken() {
+        let old = parse(r#"{"tool_keys": {"pen": "D"}}"#).unwrap();
+        assert_eq!((old.tool_keys.pen.as_str(), old.tool_keys.text.as_str()), ("D", "T"));
+        let taken = parse(r#"{"tool_keys": {"number": "t"}}"#).unwrap();
+        assert_eq!((taken.tool_keys.number.as_str(), taken.tool_keys.text.as_str()), ("t", ""));
+    }
 }
